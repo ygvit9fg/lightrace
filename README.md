@@ -1,4 +1,4 @@
-# lightroute
+# lightrace
 
 A fast, beginner-friendly traceroute written in Rust. It probes all hops at once and can explain what you are seeing.
 
@@ -12,10 +12,10 @@ A fast, beginner-friendly traceroute written in Rust. It probes all hops at once
 Needs [Rust](https://rustup.rs). Linux and macOS, IPv4.
 
 ```sh
-git clone <your-repo-url> lightroute
-cd lightroute
+git clone <your-repo-url> lightrace
+cd lightrace
 cargo build --release
-sudo ./target/release/lightroute --explain example.com
+sudo ./target/release/lightrace --explain example.com
 ```
 
 Raw sockets require root, hence `sudo`.
