@@ -1,0 +1,11 @@
+[package]
+name = "lightroute"
+version = "0.1.0"
+edition = "2021"
+description = "A fast, beginner-friendly traceroute that explains every hop"
+license = "MIT"
+readme = "README.md"
+
+[dependencies]
+socket2 = "0.5"
+dns-lookup = "2"
