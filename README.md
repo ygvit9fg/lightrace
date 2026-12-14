@@ -12,7 +12,7 @@ A fast, beginner-friendly traceroute written in Rust. It probes all hops at once
 Needs [Rust](https://rustup.rs). Linux and macOS, IPv4.
 
 ```sh
-git clone <your-repo-url> lightrace
+git clone https://github.com/ygvit9fg/lightrace.git lightrace
 cd lightrace
 cargo build --release
 sudo ./target/release/lightrace --explain example.com

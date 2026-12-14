@@ -10,9 +10,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "lightroute - a fast traceroute that explains itself
+const USAGE: &str = "lightrace - a fast traceroute that explains itself
 
-Usage: sudo lightroute [OPTIONS] <host>
+Usage: sudo lightrace [OPTIONS] <host>
 
 Options:
   -e, --explain         explain every hop
@@ -132,7 +132,7 @@ fn main() -> ExitCode {
         HashMap::new()
     };
 
-    println!("lightroute to {} ({dest})\n", options.target);
+    println!("lightrace to {} ({dest})\n", options.target);
     println!("{:>3}  {:<15}  {:<24}  RTT, ms", "TTL", "IP", "Host");
     for (i, hop) in hops.iter().enumerate() {
         let addresses = hop.addresses();

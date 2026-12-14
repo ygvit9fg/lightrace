@@ -40,7 +40,7 @@ pub fn echo_request(ident: u16, seq: u16) -> Vec<u8> {
     let mut packet = vec![ECHO_REQUEST, 0, 0, 0];
     packet.extend_from_slice(&ident.to_be_bytes());
     packet.extend_from_slice(&seq.to_be_bytes());
-    packet.extend_from_slice(b"lightroute");
+    packet.extend_from_slice(b"lightrace");
     let sum = checksum(&packet);
     packet[2..4].copy_from_slice(&sum.to_be_bytes());
     packet

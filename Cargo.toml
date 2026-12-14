@@ -1,5 +1,5 @@
 [package]
-name = "lightroute"
+name = "lightrace"
 version = "0.1.0"
 edition = "2021"
 description = "A fast, beginner-friendly traceroute that explains every hop"
