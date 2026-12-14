@@ -9,7 +9,7 @@ A fast, beginner-friendly traceroute written in Rust. It probes all hops at once
 
 ## Install
 
-Needs [Rust](https://rustup.rs). Linux and macOS, IPv4.
+Needs [Rust](https://rustup.rs). Linux, macOS and Windows, IPv4.
 
 ```sh
 git clone https://github.com/ygvit9fg/lightrace.git lightrace
@@ -19,6 +19,13 @@ sudo ./target/release/lightrace --explain example.com
 ```
 
 Raw sockets require root, hence `sudo`.
+
+On Windows no administrator rights are needed (the system ICMP API is used):
+
+```powershell
+cargo build --release
+.\target\release\lightrace.exe --explain example.com
+```
 
 ## Options
 
@@ -44,7 +51,7 @@ Note: virtual machines behind NAT often distort traceroute results. Use the host
 - [ ] IPv6
 - [ ] UDP and TCP probes
 - [ ] JSON output
-- [ ] Windows support
+- [x] Windows support
 
 ## License
 

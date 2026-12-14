@@ -1,4 +1,6 @@
 mod explain;
+// On Windows the system builds and parses packets, so most of this module is unused.
+#[cfg_attr(windows, allow(dead_code))]
 mod icmp;
 mod trace;
 
@@ -12,7 +14,7 @@ use std::time::{Duration, Instant};
 
 const USAGE: &str = "lightrace - a fast traceroute that explains itself
 
-Usage: sudo lightrace [OPTIONS] <host>
+Usage: lightrace [OPTIONS] <host>   (Linux and macOS need sudo)
 
 Options:
   -e, --explain         explain every hop
