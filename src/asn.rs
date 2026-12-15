@@ -2,17 +2,17 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Looks up all addresses in one request. Returns an empty map if the service is unreachable.
-pub fn lookup(ips: &[Ipv4Addr]) -> HashMap<Ipv4Addr, String> {
+pub fn lookup(ips: &[IpAddr]) -> HashMap<IpAddr, String> {
     query(ips).map(|text| parse(&text)).unwrap_or_default()
 }
 
-fn query(ips: &[Ipv4Addr]) -> io::Result<String> {
+fn query(ips: &[IpAddr]) -> io::Result<String> {
     let server = ("whois.cymru.com", 43)
         .to_socket_addrs()?
         .find(|a| a.is_ipv4())
@@ -33,7 +33,7 @@ fn query(ips: &[Ipv4Addr]) -> io::Result<String> {
 }
 
 /// Columns: AS | IP | prefix | country | registry | allocated | AS name
-fn parse(text: &str) -> HashMap<Ipv4Addr, String> {
+fn parse(text: &str) -> HashMap<IpAddr, String> {
     text.lines()
         .filter_map(|line| {
             let columns: Vec<&str> = line.split('|').map(str::trim).collect();
@@ -57,6 +57,6 @@ mod tests {
             NA | 10.0.0.1 | NA | | other | | NA\n";
         let map = parse(text);
         assert_eq!(map.len(), 1);
-        assert_eq!(map[&Ipv4Addr::new(8, 8, 8, 8)], "AS15169 GOOGLE, US");
+        assert_eq!(map[&IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, 8))], "AS15169 GOOGLE, US");
     }
 }

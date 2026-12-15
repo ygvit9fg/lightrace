@@ -2,7 +2,7 @@
 
 use crate::asn;
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,30 +11,41 @@ use std::time::{Duration, Instant};
 const PATIENCE: Duration = Duration::from_millis(1500);
 
 enum Found {
-    Name(Ipv4Addr, Option<String>),
-    Network(Ipv4Addr, Option<String>),
+    Name(IpAddr, Option<String>),
+    Network(IpAddr, Option<String>),
 }
 
 pub struct Lookups {
     enabled: bool,
-    asked: HashMap<Ipv4Addr, Instant>,
-    names: HashMap<Ipv4Addr, Option<String>>,
-    networks: HashMap<Ipv4Addr, Option<String>>,
+    asked: HashMap<IpAddr, Instant>,
+    names: HashMap<IpAddr, Option<String>>,
+    networks: HashMap<IpAddr, Option<String>>,
     found_tx: Sender<Found>,
     found_rx: Receiver<Found>,
-    owners_tx: Sender<Ipv4Addr>,
+    owners_tx: Sender<IpAddr>,
 }
 
 /// Addresses that have no public owner and are never sent to the whois service.
-pub fn is_local(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    ip.is_private() || ip.is_loopback() || ip.is_link_local() || (a == 100 && (64..128).contains(&b))
+pub fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || (a == 100 && (64..128).contains(&b))
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            v6.is_loopback() || first & 0xFE00 == 0xFC00 || first & 0xFFC0 == 0xFE80
+        }
+    }
 }
 
 impl Lookups {
     pub fn new(enabled: bool) -> Self {
         let (found_tx, found_rx) = mpsc::channel();
-        let (owners_tx, owners_rx) = mpsc::channel::<Ipv4Addr>();
+        let (owners_tx, owners_rx) = mpsc::channel::<IpAddr>();
         let results = found_tx.clone();
         // One worker collects addresses into batches to spare the whois service.
         thread::spawn(move || {
@@ -59,14 +70,14 @@ impl Lookups {
         }
     }
 
-    pub fn request(&mut self, ip: Ipv4Addr) {
+    pub fn request(&mut self, ip: IpAddr) {
         if !self.enabled || self.asked.contains_key(&ip) {
             return;
         }
         self.asked.insert(ip, Instant::now());
         let results = self.found_tx.clone();
         thread::spawn(move || {
-            let name = dns_lookup::lookup_addr(&IpAddr::V4(ip)).ok();
+            let name = dns_lookup::lookup_addr(&ip).ok();
             let _ = results.send(Found::Name(ip, name));
         });
         if is_local(ip) {
@@ -85,17 +96,17 @@ impl Lookups {
         }
     }
 
-    pub fn ready(&self, ip: Ipv4Addr) -> bool {
+    pub fn ready(&self, ip: IpAddr) -> bool {
         !self.enabled
             || (self.names.contains_key(&ip) && self.networks.contains_key(&ip))
             || self.asked.get(&ip).is_some_and(|t| t.elapsed() >= PATIENCE)
     }
 
-    pub fn name(&self, ip: Ipv4Addr) -> Option<&str> {
+    pub fn name(&self, ip: IpAddr) -> Option<&str> {
         self.names.get(&ip)?.as_deref()
     }
 
-    pub fn network(&self, ip: Ipv4Addr) -> Option<&str> {
+    pub fn network(&self, ip: IpAddr) -> Option<&str> {
         self.networks.get(&ip)?.as_deref()
     }
 }

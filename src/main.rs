@@ -8,7 +8,7 @@ mod status;
 mod trace;
 
 use std::io::{ErrorKind, IsTerminal};
-use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
@@ -27,10 +27,20 @@ Options:
   -m, --max-hops <N>    maximum TTL, 1-64 (default 30)
   -a, --attempts <N>    probes per hop, 1-10 (default 3)
   -t, --timeout <MS>    wait after the last probe (default 1000)
+  -4, --ipv4            use IPv4 only
+  -6, --ipv6            use IPv6 only (Linux and macOS)
   -n, --no-dns          no name and network owner lookups
   -h, --help            show this help";
 
+#[derive(Clone, Copy)]
+enum Family {
+    Auto,
+    V4,
+    V6,
+}
+
 struct Options {
+    family: Family,
     target: String,
     max_hops: u8,
     attempts: u8,
@@ -49,6 +59,7 @@ fn number(value: Option<String>, flag: &str, min: u64, max: u64) -> Result<u64, 
 /// `Ok(None)` means the user asked for help.
 fn parse_args() -> Result<Option<Options>, String> {
     let mut o = Options {
+        family: Family::Auto,
         target: String::new(),
         max_hops: 30,
         attempts: 3,
@@ -62,6 +73,8 @@ fn parse_args() -> Result<Option<Options>, String> {
             "-h" | "--help" => return Ok(None),
             "-e" | "--explain" => o.explain = true,
             "-n" | "--no-dns" => o.dns = false,
+            "-4" | "--ipv4" => o.family = Family::V4,
+            "-6" | "--ipv6" => o.family = Family::V6,
             "-m" | "--max-hops" => o.max_hops = number(args.next(), &arg, 1, 64)? as u8,
             "-a" | "--attempts" => o.attempts = number(args.next(), &arg, 1, 10)? as u8,
             "-t" | "--timeout" => {
@@ -78,17 +91,22 @@ fn parse_args() -> Result<Option<Options>, String> {
     Ok(Some(o))
 }
 
-fn resolve(target: &str) -> Option<Ipv4Addr> {
-    (target, 0).to_socket_addrs().ok()?.find_map(|a| match a {
-        SocketAddr::V4(v4) => Some(*v4.ip()),
-        SocketAddr::V6(_) => None,
-    })
+/// Without -4 or -6, IPv4 is preferred and IPv6 is the fallback.
+fn resolve(target: &str, family: Family) -> Option<IpAddr> {
+    let addresses: Vec<IpAddr> = (target, 0).to_socket_addrs().ok()?.map(|a| a.ip()).collect();
+    let v4 = addresses.iter().copied().find(IpAddr::is_ipv4);
+    let v6 = addresses.iter().copied().find(IpAddr::is_ipv6);
+    match family {
+        Family::V4 => v4,
+        Family::V6 => v6,
+        Family::Auto => v4.or(v6),
+    }
 }
 
 /// Dim green text, but plain when piped to a file or when NO_COLOR is set.
 fn dim_green(text: &str) -> String {
     if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
-        format!("\x1b[32m{text}\x1b[0m")
+        format!("\x1b[2;32m{text}\x1b[0m")
     } else {
         text.to_string()
     }
@@ -106,8 +124,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let Some(dest) = resolve(&options.target) else {
-        eprintln!("error: cannot find an IPv4 address for {}", options.target);
+    let Some(dest) = resolve(&options.target, options.family) else {
+        eprintln!("error: cannot find a matching IP address for {}", options.target);
         return ExitCode::FAILURE;
     };
 
@@ -188,7 +206,7 @@ fn main() -> ExitCode {
     }
     if options.explain {
         println!("\n{}", dim_green(explain::INTRO));
-        let label = |ip: Ipv4Addr| -> Option<String> {
+        let label = |ip: IpAddr| -> Option<String> {
             if lookup::is_local(ip) {
                 Some("private network".into())
             } else {

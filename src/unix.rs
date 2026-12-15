@@ -5,7 +5,7 @@ use crate::icmp::{self, Kind};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io::{self, ErrorKind};
 use std::mem::MaybeUninit;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -54,6 +54,7 @@ fn snapshot(probes: &[Probe], attempts: usize, timeout: Duration, finished: bool
 
 struct Tracer<'a> {
     socket: Socket,
+    v6: bool,
     ident: u16,
     attempts: usize,
     timeout: Duration,
@@ -93,11 +94,16 @@ impl Tracer<'_> {
             // SAFETY: the whole buffer was initialised with zeros above.
             let data: Vec<u8> = buf[..len].iter().map(|b| unsafe { b.assume_init() }).collect();
 
-            let Some(reply) = icmp::parse_reply(&data) else { continue };
+            let parsed = if self.v6 {
+                icmp::parse_reply_v6(&data)
+            } else {
+                icmp::parse_reply(&data)
+            };
+            let Some(reply) = parsed else { continue };
             if reply.ident != self.ident {
                 continue; // someone else's ping
             }
-            let Some(from) = peer.as_socket_ipv4().map(|s| *s.ip()) else { continue };
+            let Some(from) = peer.as_socket().map(|s| s.ip()) else { continue };
             let Some(probe) = self.probes.get_mut(usize::from(reply.seq)) else { continue };
             if let (Some(sent), None) = (probe.sent, probe.answer) {
                 probe.answer = Some(Answer { from, rtt: now - sent, kind: reply.kind });
@@ -109,31 +115,43 @@ impl Tracer<'_> {
 }
 
 pub fn run(
-    dest: Ipv4Addr,
+    dest: IpAddr,
     max_hops: u8,
     attempts: u8,
     timeout: Duration,
     updates: &Sender<Vec<Hop>>,
 ) -> io::Result<()> {
     let attempts = usize::from(attempts);
+    let v6 = dest.is_ipv6();
+    let socket = if v6 {
+        Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6))?
+    } else {
+        Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4))?
+    };
     let mut tracer = Tracer {
-        socket: Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4))?,
+        socket,
+        v6,
         ident: std::process::id() as u16,
         attempts,
         timeout,
         probes: vec![Probe::default(); usize::from(max_hops) * attempts],
         updates,
     };
-    let target = SockAddr::from(SocketAddrV4::new(dest, 0));
+    let target = SockAddr::from(SocketAddr::new(dest, 0));
 
     for seq in 0..tracer.probes.len() {
         // Do not probe beyond the destination once we know where it is.
         if final_probe(&tracer.probes).is_some_and(|i| seq / attempts > i / attempts) {
             break;
         }
-        tracer.socket.set_ttl((seq / attempts + 1) as u32)?;
+        let ttl = (seq / attempts + 1) as u32;
+        if v6 {
+            tracer.socket.set_unicast_hops_v6(ttl)?;
+        } else {
+            tracer.socket.set_ttl(ttl)?;
+        }
         tracer.probes[seq].sent = Some(Instant::now());
-        let packet = icmp::echo_request(tracer.ident, seq as u16);
+        let packet = icmp::echo_request(tracer.ident, seq as u16, v6);
         tracer.socket.send_to(&packet, &target)?;
         tracer.collect(Instant::now() + SEND_GAP)?;
     }

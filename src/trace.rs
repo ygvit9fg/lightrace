@@ -1,7 +1,7 @@
 //! Shared result types. The probing itself depends on the operating system.
 
 use crate::icmp::Kind;
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -19,7 +19,7 @@ const SEND_GAP: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy)]
 pub struct Answer {
-    pub from: Ipv4Addr,
+    pub from: IpAddr,
     pub rtt: Duration,
     pub kind: Kind,
 }
@@ -45,8 +45,8 @@ impl Hop {
     }
 
     /// Unique addresses that answered (load balancing can give several).
-    pub fn addresses(&self) -> Vec<Ipv4Addr> {
-        let mut list: Vec<Ipv4Addr> = Vec::new();
+    pub fn addresses(&self) -> Vec<IpAddr> {
+        let mut list: Vec<IpAddr> = Vec::new();
         for a in self.answers() {
             if !list.contains(&a.from) {
                 list.push(a.from);

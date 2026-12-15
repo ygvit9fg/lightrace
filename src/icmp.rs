@@ -4,6 +4,11 @@ const ECHO_REPLY: u8 = 0;
 const DEST_UNREACHABLE: u8 = 3;
 const ECHO_REQUEST: u8 = 8;
 const TIME_EXCEEDED: u8 = 11;
+// ICMPv6 uses different numbers for the same ideas.
+const V6_DEST_UNREACHABLE: u8 = 1;
+const V6_TIME_EXCEEDED: u8 = 3;
+const V6_ECHO_REQUEST: u8 = 128;
+const V6_ECHO_REPLY: u8 = 129;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -35,14 +40,17 @@ pub fn checksum(data: &[u8]) -> u16 {
     !(sum as u16)
 }
 
-pub fn echo_request(ident: u16, seq: u16) -> Vec<u8> {
+pub fn echo_request(ident: u16, seq: u16, v6: bool) -> Vec<u8> {
     // type, code, checksum (2), identifier (2), sequence (2), payload
-    let mut packet = vec![ECHO_REQUEST, 0, 0, 0];
+    let mut packet = vec![if v6 { V6_ECHO_REQUEST } else { ECHO_REQUEST }, 0, 0, 0];
     packet.extend_from_slice(&ident.to_be_bytes());
     packet.extend_from_slice(&seq.to_be_bytes());
     packet.extend_from_slice(b"lightrace");
-    let sum = checksum(&packet);
-    packet[2..4].copy_from_slice(&sum.to_be_bytes());
+    // For ICMPv6 the operating system adds the checksum (it covers the addresses too).
+    if !v6 {
+        let sum = checksum(&packet);
+        packet[2..4].copy_from_slice(&sum.to_be_bytes());
+    }
     packet
 }
 
@@ -87,6 +95,39 @@ pub fn parse_reply(packet: &[u8]) -> Option<Reply> {
     })
 }
 
+/// Parses an ICMPv6 message. Unlike IPv4, raw IPv6 sockets deliver it without the IP header.
+pub fn parse_reply_v6(packet: &[u8]) -> Option<Reply> {
+    if packet.len() < 8 {
+        return None;
+    }
+    let (kind, echo) = match packet[0] {
+        V6_ECHO_REPLY => (Kind::EchoReply, packet),
+        V6_TIME_EXCEEDED | V6_DEST_UNREACHABLE => {
+            // The quoted packet starts with our 40-byte IPv6 header.
+            let inner = packet.get(8..)?;
+            if *inner.get(6)? != 58 {
+                return None; // next header is not ICMPv6
+            }
+            let original = inner.get(40..48)?;
+            if original[0] != V6_ECHO_REQUEST {
+                return None;
+            }
+            let kind = if packet[0] == V6_TIME_EXCEEDED {
+                Kind::TimeExceeded
+            } else {
+                Kind::Unreachable
+            };
+            (kind, original)
+        }
+        _ => return None,
+    };
+    Some(Reply {
+        kind,
+        ident: u16::from_be_bytes([echo[4], echo[5]]),
+        seq: u16::from_be_bytes([echo[6], echo[7]]),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,21 +142,33 @@ mod tests {
 
     #[test]
     fn checksum_of_a_valid_packet_is_zero() {
-        assert_eq!(checksum(&echo_request(7, 3)), 0);
+        assert_eq!(checksum(&echo_request(7, 3, false)), 0);
     }
 
     #[test]
     fn parses_time_exceeded() {
         let mut icmp = vec![TIME_EXCEEDED, 0, 0, 0, 0, 0, 0, 0];
-        icmp.extend(ip_packet(&echo_request(42, 5)));
+        icmp.extend(ip_packet(&echo_request(42, 5, false)));
         let expected = Reply { kind: Kind::TimeExceeded, ident: 42, seq: 5 };
         assert_eq!(parse_reply(&ip_packet(&icmp)), Some(expected));
+    }
+
+    #[test]
+    fn parses_ipv6_time_exceeded() {
+        let mut inner = vec![0u8; 40];
+        inner[6] = 58; // next header: ICMPv6
+        inner.extend(echo_request(42, 5, true));
+        let mut icmp = vec![V6_TIME_EXCEEDED, 0, 0, 0, 0, 0, 0, 0];
+        icmp.extend(inner);
+        let expected = Reply { kind: Kind::TimeExceeded, ident: 42, seq: 5 };
+        assert_eq!(parse_reply_v6(&icmp), Some(expected));
+        assert_eq!(parse_reply_v6(&echo_request(1, 1, true)), None);
     }
 
     #[test]
     fn ignores_garbage_and_our_own_requests() {
         assert_eq!(parse_reply(&[]), None);
         assert_eq!(parse_reply(&[0x45, 0, 0]), None);
-        assert_eq!(parse_reply(&ip_packet(&echo_request(1, 1))), None);
+        assert_eq!(parse_reply(&ip_packet(&echo_request(1, 1, false))), None);
     }
 }

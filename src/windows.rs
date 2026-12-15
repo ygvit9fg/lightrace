@@ -5,7 +5,7 @@ use super::{Answer, Hop, SEND_GAP};
 use crate::icmp::Kind;
 use std::ffi::c_void;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -99,7 +99,7 @@ fn probe(dest: Ipv4Addr, ttl: u8, timeout: Duration) -> io::Result<Option<Answer
         _ => return Ok(None),
     };
     let from = Ipv4Addr::from(reply.address.to_ne_bytes());
-    Ok(Some(Answer { from, rtt, kind }))
+    Ok(Some(Answer { from: IpAddr::V4(from), rtt, kind }))
 }
 
 /// `None`: still waiting. `Some(None)`: timed out.
@@ -127,12 +127,18 @@ fn snapshot(results: &Results, attempts: usize) -> Vec<Hop> {
 }
 
 pub fn run(
-    dest: Ipv4Addr,
+    dest: IpAddr,
     max_hops: u8,
     attempts: u8,
     timeout: Duration,
     updates: &Sender<Vec<Hop>>,
 ) -> io::Result<()> {
+    let IpAddr::V4(dest) = dest else {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "IPv6 is not supported on Windows yet, use -4",
+        ));
+    };
     let attempts = usize::from(attempts);
     let total = usize::from(max_hops) * attempts;
     let mut results: Results = vec![None; total];

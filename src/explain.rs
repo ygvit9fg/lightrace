@@ -2,7 +2,7 @@
 
 use crate::icmp::Kind;
 use crate::trace::Hop;
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 
 const JUMP_MS: f64 = 40.0;
 
@@ -10,14 +10,28 @@ pub const INTRO: &str = "How it works: every IP packet has a TTL counter. Each r
 it by 1, and the router that hits 0 drops the packet and reports back (ICMP Time Exceeded). \
 Sending TTL = 1, 2, 3... reveals the routers one by one.";
 
-fn address_note(ip: Ipv4Addr) -> Option<&'static str> {
-    let [a, b, ..] = ip.octets();
-    if ip.is_private() {
-        Some("Private address: not routed on the internet, so this router sits inside one network.")
-    } else if a == 100 && (64..128).contains(&b) {
-        Some("Carrier-grade NAT range: your provider shares public addresses between customers.")
-    } else {
-        None
+fn address_note(ip: IpAddr) -> Option<&'static str> {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            if v4.is_private() {
+                Some("Private address: not routed on the internet, so this router sits inside one network.")
+            } else if a == 100 && (64..128).contains(&b) {
+                Some("Carrier-grade NAT range: your provider shares public addresses between customers.")
+            } else {
+                None
+            }
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            if first & 0xFFC0 == 0xFE80 {
+                Some("Link-local address (fe80::/10): valid on one network segment only, so a router right next to you.")
+            } else if first & 0xFE00 == 0xFC00 {
+                Some("Unique local address (fc00::/7): the IPv6 version of private addresses, not routed on the internet.")
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -50,7 +64,7 @@ pub fn hop(hops: &[Hop], index: usize) -> String {
         Kind::EchoReply => "Destination reached: it answered the ping itself.".to_string(),
         Kind::Unreachable => "Destination Unreachable: the path is blocked here.".to_string(),
     }];
-    if current.ttl == 1 && first.from.is_private() {
+    if current.ttl == 1 && crate::lookup::is_local(first.from) {
         notes.push("Private address: most likely your own router, the gateway of your network.".into());
     } else {
         notes.extend(address_note(first.from).map(String::from));
@@ -88,7 +102,7 @@ fn range(first: u8, last: u8) -> String {
 }
 
 /// An analysis of the whole trace. `label` names the network an address belongs to.
-pub fn summary(hops: &[Hop], label: &dyn Fn(Ipv4Addr) -> Option<String>) -> Vec<String> {
+pub fn summary(hops: &[Hop], label: &dyn Fn(IpAddr) -> Option<String>) -> Vec<String> {
     let mut lines = Vec::new();
     let Some(last) = hops.last() else { return lines };
 
@@ -229,7 +243,7 @@ mod tests {
                 .iter()
                 .map(|a| {
                     a.map(|(last_octet, ms, kind)| Answer {
-                        from: Ipv4Addr::new(8, 8, 8, last_octet),
+                        from: IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, last_octet)),
                         rtt: Duration::from_millis(ms),
                         kind,
                     })
@@ -238,7 +252,7 @@ mod tests {
         }
     }
 
-    fn no_labels(_: Ipv4Addr) -> Option<String> {
+    fn no_labels(_: IpAddr) -> Option<String> {
         None
     }
 
