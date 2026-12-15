@@ -26,6 +26,8 @@ pub struct Answer {
 
 pub struct Hop {
     pub ttl: u8,
+    /// True when nothing more is expected for this hop.
+    pub done: bool,
     /// One entry per probe; `None` means no answer in time.
     pub probes: Vec<Option<Answer>>,
 }

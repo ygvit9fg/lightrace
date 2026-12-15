@@ -6,8 +6,11 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io::{self, ErrorKind};
 use std::mem::MaybeUninit;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
+
+const TICK: Duration = Duration::from_millis(50);
 
 #[derive(Default, Clone)]
 struct Probe {
@@ -30,73 +33,111 @@ fn complete(probes: &[Probe], attempts: usize) -> bool {
     })
 }
 
-/// Reads answers until `until`, or earlier if the trace is complete.
-fn collect(
-    socket: &Socket,
-    ident: u16,
-    probes: &mut [Probe],
-    attempts: usize,
-    until: Instant,
-) -> io::Result<()> {
-    let mut buf = [MaybeUninit::new(0u8); 1500];
-    while !complete(probes, attempts) {
-        let left = until.saturating_duration_since(Instant::now());
-        if left < Duration::from_millis(1) {
-            // A near-zero socket timeout could mean "block forever".
-            thread::sleep(left);
-            break;
-        }
-        socket.set_read_timeout(Some(left))?;
-        let (len, peer) = match socket.recv_from(&mut buf) {
-            Ok(received) => received,
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        let now = Instant::now();
-        // SAFETY: the whole buffer was initialised with zeros above.
-        let data: Vec<u8> = buf[..len].iter().map(|b| unsafe { b.assume_init() }).collect();
-
-        let Some(reply) = icmp::parse_reply(&data) else { continue };
-        if reply.ident != ident {
-            continue; // someone else's ping
-        }
-        let Some(from) = peer.as_socket_ipv4().map(|s| *s.ip()) else { continue };
-        let Some(probe) = probes.get_mut(usize::from(reply.seq)) else { continue };
-        if let (Some(sent), None) = (probe.sent, probe.answer) {
-            probe.answer = Some(Answer { from, rtt: now - sent, kind: reply.kind });
-        }
-    }
-    Ok(())
-}
-
-pub fn run(dest: Ipv4Addr, max_hops: u8, attempts: u8, timeout: Duration) -> io::Result<Vec<Hop>> {
-    let socket = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4))?;
-    let ident = std::process::id() as u16;
-    let target = SockAddr::from(SocketAddrV4::new(dest, 0));
-    let attempts = usize::from(attempts);
-    let mut probes = vec![Probe::default(); usize::from(max_hops) * attempts];
-
-    for seq in 0..probes.len() {
-        // Do not probe beyond the destination once we know where it is.
-        if final_probe(&probes).is_some_and(|i| seq / attempts > i / attempts) {
-            break;
-        }
-        socket.set_ttl((seq / attempts + 1) as u32)?;
-        probes[seq].sent = Some(Instant::now());
-        socket.send_to(&icmp::echo_request(ident, seq as u16), &target)?;
-        collect(&socket, ident, &mut probes, attempts, Instant::now() + SEND_GAP)?;
-    }
-    collect(&socket, ident, &mut probes, attempts, Instant::now() + timeout)?;
-
-    let last_ttl = final_probe(&probes).map_or(usize::from(max_hops), |i| i / attempts + 1);
-    Ok(probes
+/// The current state of the trace, one entry per hop.
+fn snapshot(probes: &[Probe], attempts: usize, timeout: Duration, finished: bool) -> Vec<Hop> {
+    let max = probes.len() / attempts;
+    let last_ttl = final_probe(probes).map_or(max, |i| i / attempts + 1);
+    probes
         .chunks(attempts)
         .take(last_ttl)
         .enumerate()
         .map(|(i, group)| Hop {
             ttl: (i + 1) as u8,
+            done: finished
+                || group.iter().all(|p| {
+                    p.answer.is_some() || p.sent.is_some_and(|sent| sent.elapsed() >= timeout)
+                }),
             probes: group.iter().map(|p| p.answer).collect(),
         })
-        .collect())
+        .collect()
+}
+
+struct Tracer<'a> {
+    socket: Socket,
+    ident: u16,
+    attempts: usize,
+    timeout: Duration,
+    probes: Vec<Probe>,
+    updates: &'a Sender<Vec<Hop>>,
+}
+
+impl Tracer<'_> {
+    fn publish(&self, finished: bool) {
+        let state = snapshot(&self.probes, self.attempts, self.timeout, finished);
+        // The receiver only disappears when the program is exiting.
+        let _ = self.updates.send(state);
+    }
+
+    /// Reads answers until `until`, or earlier if the trace is complete.
+    fn collect(&mut self, until: Instant) -> io::Result<()> {
+        let mut buf = [MaybeUninit::new(0u8); 1500];
+        while !complete(&self.probes, self.attempts) {
+            let left = until.saturating_duration_since(Instant::now());
+            if left < Duration::from_millis(1) {
+                // A near-zero socket timeout could mean "block forever".
+                thread::sleep(left);
+                break;
+            }
+            // Wake up regularly so that silent hops are reported in time.
+            self.socket.set_read_timeout(Some(left.min(TICK)))?;
+            let (len, peer) = match self.socket.recv_from(&mut buf) {
+                Ok(received) => received,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    self.publish(false);
+                    continue;
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            let now = Instant::now();
+            // SAFETY: the whole buffer was initialised with zeros above.
+            let data: Vec<u8> = buf[..len].iter().map(|b| unsafe { b.assume_init() }).collect();
+
+            let Some(reply) = icmp::parse_reply(&data) else { continue };
+            if reply.ident != self.ident {
+                continue; // someone else's ping
+            }
+            let Some(from) = peer.as_socket_ipv4().map(|s| *s.ip()) else { continue };
+            let Some(probe) = self.probes.get_mut(usize::from(reply.seq)) else { continue };
+            if let (Some(sent), None) = (probe.sent, probe.answer) {
+                probe.answer = Some(Answer { from, rtt: now - sent, kind: reply.kind });
+                self.publish(false);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn run(
+    dest: Ipv4Addr,
+    max_hops: u8,
+    attempts: u8,
+    timeout: Duration,
+    updates: &Sender<Vec<Hop>>,
+) -> io::Result<()> {
+    let attempts = usize::from(attempts);
+    let mut tracer = Tracer {
+        socket: Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4))?,
+        ident: std::process::id() as u16,
+        attempts,
+        timeout,
+        probes: vec![Probe::default(); usize::from(max_hops) * attempts],
+        updates,
+    };
+    let target = SockAddr::from(SocketAddrV4::new(dest, 0));
+
+    for seq in 0..tracer.probes.len() {
+        // Do not probe beyond the destination once we know where it is.
+        if final_probe(&tracer.probes).is_some_and(|i| seq / attempts > i / attempts) {
+            break;
+        }
+        tracer.socket.set_ttl((seq / attempts + 1) as u32)?;
+        tracer.probes[seq].sent = Some(Instant::now());
+        let packet = icmp::echo_request(tracer.ident, seq as u16);
+        tracer.socket.send_to(&packet, &target)?;
+        tracer.collect(Instant::now() + SEND_GAP)?;
+    }
+    tracer.collect(Instant::now() + timeout)?;
+    tracer.publish(true);
+    Ok(())
 }

@@ -6,7 +6,7 @@ use crate::icmp::Kind;
 use std::ffi::c_void;
 use std::io;
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -102,45 +102,76 @@ fn probe(dest: Ipv4Addr, ttl: u8, timeout: Duration) -> io::Result<Option<Answer
     Ok(Some(Answer { from, rtt, kind }))
 }
 
-pub fn run(dest: Ipv4Addr, max_hops: u8, attempts: u8, timeout: Duration) -> io::Result<Vec<Hop>> {
-    // Lowest TTL at which the path is known to end.
-    let last = AtomicUsize::new(usize::from(max_hops));
+/// `None`: still waiting. `Some(None)`: timed out.
+type Results = Vec<Option<Option<Answer>>>;
 
-    let mut hops = thread::scope(|scope| {
-        let mut pending = Vec::new();
-        for ttl in 1..=max_hops {
-            if usize::from(ttl) > last.load(Ordering::Relaxed) {
+fn final_ttl(results: &Results, attempts: usize) -> Option<usize> {
+    results
+        .iter()
+        .position(|r| matches!(r, Some(Some(a)) if a.kind != Kind::TimeExceeded))
+        .map(|i| i / attempts + 1)
+}
+
+fn snapshot(results: &Results, attempts: usize) -> Vec<Hop> {
+    let max = results.len() / attempts;
+    results
+        .chunks(attempts)
+        .take(final_ttl(results, attempts).unwrap_or(max))
+        .enumerate()
+        .map(|(i, group)| Hop {
+            ttl: (i + 1) as u8,
+            done: group.iter().all(Option::is_some),
+            probes: group.iter().map(|r| r.flatten()).collect(),
+        })
+        .collect()
+}
+
+pub fn run(
+    dest: Ipv4Addr,
+    max_hops: u8,
+    attempts: u8,
+    timeout: Duration,
+    updates: &Sender<Vec<Hop>>,
+) -> io::Result<()> {
+    let attempts = usize::from(attempts);
+    let total = usize::from(max_hops) * attempts;
+    let mut results: Results = vec![None; total];
+
+    thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel();
+        let mut next = 0;
+        let mut pending = 0;
+        let mut next_send = Instant::now();
+        loop {
+            let end = final_ttl(&results, attempts).unwrap_or(usize::from(max_hops));
+            let may_send = next < total && next / attempts < end;
+            if may_send && Instant::now() >= next_send {
+                let (tx, seq) = (tx.clone(), next);
+                let ttl = (seq / attempts + 1) as u8;
+                scope.spawn(move || {
+                    let _ = tx.send((seq, probe(dest, ttl, timeout)));
+                });
+                next += 1;
+                pending += 1;
+                next_send = Instant::now() + SEND_GAP;
+                continue;
+            }
+            // Finished when nothing is left to send or to wait for up to the destination.
+            let needed = (end * attempts).min(total);
+            if !may_send && (pending == 0 || results[..needed].iter().all(Option::is_some)) {
                 break;
             }
-            let handles: Vec<_> = (0..attempts)
-                .map(|_| {
-                    let last = &last;
-                    let handle = scope.spawn(move || {
-                        let result = probe(dest, ttl, timeout);
-                        if matches!(&result, Ok(Some(a)) if a.kind != Kind::TimeExceeded) {
-                            last.fetch_min(usize::from(ttl), Ordering::Relaxed);
-                        }
-                        result
-                    });
-                    thread::sleep(SEND_GAP);
-                    handle
-                })
-                .collect();
-            pending.push((ttl, handles));
+            if let Ok((seq, result)) = rx.recv_timeout(SEND_GAP) {
+                results[seq] = Some(result?);
+                pending -= 1;
+                let _ = updates.send(snapshot(&results, attempts));
+            }
         }
-
-        pending
-            .into_iter()
-            .map(|(ttl, handles)| {
-                let probes = handles
-                    .into_iter()
-                    .map(|h| h.join().expect("probe thread panicked"))
-                    .collect::<io::Result<Vec<_>>>()?;
-                Ok(Hop { ttl, probes })
-            })
-            .collect::<io::Result<Vec<Hop>>>()
+        Ok::<(), io::Error>(())
     })?;
 
-    hops.truncate(last.load(Ordering::Relaxed));
-    Ok(hops)
+    let mut hops = snapshot(&results, attempts);
+    hops.iter_mut().for_each(|h| h.done = true);
+    let _ = updates.send(hops);
+    Ok(())
 }

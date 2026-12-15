@@ -3,15 +3,20 @@ mod explain;
 // On Windows the system builds and parses packets, so most of this module is unused.
 #[cfg_attr(windows, allow(dead_code))]
 mod icmp;
+mod lookup;
+mod status;
 mod trace;
 
-use std::collections::HashMap;
 use std::io::{ErrorKind, IsTerminal};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+use lookup::Lookups;
+use status::Status;
+use trace::Hop;
 
 const USAGE: &str = "lightrace - a fast traceroute that explains itself
 
@@ -80,26 +85,6 @@ fn resolve(target: &str) -> Option<Ipv4Addr> {
     })
 }
 
-/// Reverse DNS for all addresses in parallel, giving up after one second.
-fn reverse_dns(ips: Vec<Ipv4Addr>) -> HashMap<Ipv4Addr, String> {
-    let (tx, rx) = mpsc::channel();
-    for ip in ips {
-        let tx = tx.clone();
-        thread::spawn(move || {
-            if let Ok(name) = dns_lookup::lookup_addr(&IpAddr::V4(ip)) {
-                let _ = tx.send((ip, name));
-            }
-        });
-    }
-    drop(tx);
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let mut names = HashMap::new();
-    while let Ok((ip, name)) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        names.insert(ip, name);
-    }
-    names
-}
-
 /// Dim green text, but plain when piped to a file or when NO_COLOR is set.
 fn dim_green(text: &str) -> String {
     if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
@@ -127,60 +112,123 @@ fn main() -> ExitCode {
     };
 
     let started = Instant::now();
-    let hops = match trace::run(dest, options.max_hops, options.attempts, options.timeout) {
-        Ok(hops) => hops,
-        Err(e) => {
+    let (tx, rx) = mpsc::channel();
+    let (max_hops, attempts, timeout) = (options.max_hops, options.attempts, options.timeout);
+    // Probing runs in its own thread, so printing never distorts the timings.
+    let worker = thread::spawn(move || trace::run(dest, max_hops, attempts, timeout, &tx));
+
+    let mut lookups = Lookups::new(options.dns);
+    let mut status = Status::default();
+    let mut hops: Vec<Hop> = Vec::new();
+    let mut tracing = true;
+    let mut header = false;
+    let mut printed = 0;
+    let mut waiting_since = Instant::now();
+
+    loop {
+        if tracing {
+            match rx.recv_timeout(Duration::from_millis(80)) {
+                Ok(state) => hops = rx.try_iter().last().unwrap_or(state),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => tracing = false,
+            }
+        } else {
+            thread::sleep(Duration::from_millis(20));
+        }
+        for ip in hops.iter().flat_map(|h| h.addresses()) {
+            lookups.request(ip);
+        }
+        lookups.receive();
+
+        if !header && !hops.is_empty() {
+            println!("lightrace to {} ({dest})\n", options.target);
+            println!(
+                "{:>3}  {:<15}  {:<24}  {:<22}  Network",
+                "TTL", "IP", "Host", "RTT, ms"
+            );
+            header = true;
+        }
+
+        // Print, in order, every hop that has everything it needs.
+        while let Some(hop) = hops.get(printed) {
+            let finished = hop.done || !tracing;
+            if !finished || !hop.addresses().iter().all(|&ip| lookups.ready(ip)) {
+                break;
+            }
+            if options.explain && tracing && explain::needs_later(&hops, printed) {
+                break;
+            }
+            status.clear();
+            print_hop(&hops, printed, &lookups, options.explain);
+            printed += 1;
+            waiting_since = Instant::now();
+        }
+
+        if !tracing && printed >= hops.len() {
+            break;
+        }
+        let later_replied = hops.iter().skip(printed + 1).any(|h| h.answers().next().is_some());
+        status.show(printed + 1, waiting_since.elapsed(), later_replied);
+    }
+    status.clear();
+
+    match worker.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
             eprintln!("error: {e}");
             if e.kind() == ErrorKind::PermissionDenied {
                 eprintln!("hint: raw sockets need root, run with sudo");
             }
             return ExitCode::FAILURE;
         }
-    };
-
-    let (names, networks) = if options.dns {
-        let ips: Vec<Ipv4Addr> = hops.iter().flat_map(|h| h.addresses()).collect();
-        (reverse_dns(ips.clone()), asn::lookup(&ips))
-    } else {
-        (HashMap::new(), HashMap::new())
-    };
-
-    println!("lightrace to {} ({dest})\n", options.target);
-    println!(
-        "{:>3}  {:<15}  {:<24}  {:<22}  Network",
-        "TTL", "IP", "Host", "RTT, ms"
-    );
-    for (i, hop) in hops.iter().enumerate() {
-        let addresses = hop.addresses();
-        let ip = addresses.first().map_or("*".to_string(), |a| a.to_string());
-        let host = addresses
-            .first()
-            .and_then(|a| names.get(a))
-            .map_or("-", String::as_str);
-        let rtts: Vec<String> = hop
-            .probes
-            .iter()
-            .map(|p| p.map_or("*".into(), |a| format!("{:.1}", a.rtt.as_secs_f64() * 1000.0)))
-            .collect();
-        let network = addresses
-            .first()
-            .and_then(|a| networks.get(a))
-            .map_or("-", String::as_str);
-        println!(
-            "{:>3}  {ip:<15}  {host:<24}  {:<22}  {network}",
-            hop.ttl,
-            rtts.join("  ")
-        );
-        for extra in addresses.iter().skip(1) {
-            println!("     {extra}");
-        }
-        if options.explain {
-            println!("{}", dim_green(&format!("     > {}", explain::hop(&hops, i))));
+        Err(_) => {
+            eprintln!("error: the tracing thread crashed");
+            return ExitCode::FAILURE;
         }
     }
     if options.explain {
         println!("\n{}", dim_green(explain::INTRO));
+        let label = |ip: Ipv4Addr| -> Option<String> {
+            if lookup::is_local(ip) {
+                Some("private network".into())
+            } else {
+                let name = lookups.network(ip)?;
+                Some(name.split(" - ").next().unwrap_or(name).to_string())
+            }
+        };
+        let lines = explain::summary(&hops, &label);
+        if !lines.is_empty() {
+            println!("{}", dim_green("\nWhat happened in this trace:"));
+            for line in lines {
+                println!("{}", dim_green(&format!("  - {line}")));
+            }
+        }
     }
     println!("\nDone in {:.2} s", started.elapsed().as_secs_f64());
     ExitCode::SUCCESS
+}
+
+fn print_hop(hops: &[Hop], index: usize, lookups: &Lookups, explain_it: bool) {
+    let hop = &hops[index];
+    let addresses = hop.addresses();
+    let first = addresses.first().copied();
+    let ip = first.map_or("*".to_string(), |a| a.to_string());
+    let host = first.and_then(|a| lookups.name(a)).unwrap_or("-");
+    let network = first.and_then(|a| lookups.network(a)).unwrap_or("-");
+    let rtts: Vec<String> = hop
+        .probes
+        .iter()
+        .map(|p| p.map_or("*".into(), |a| format!("{:.1}", a.rtt.as_secs_f64() * 1000.0)))
+        .collect();
+    println!(
+        "{:>3}  {ip:<15}  {host:<24}  {:<22}  {network}",
+        hop.ttl,
+        rtts.join("  ")
+    );
+    for extra in addresses.iter().skip(1) {
+        println!("     {extra}");
+    }
+    if explain_it {
+        println!("{}", dim_green(&format!("     > {}", explain::hop(hops, index))));
+    }
 }
