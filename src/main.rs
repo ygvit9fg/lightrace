@@ -103,6 +103,26 @@ fn resolve(target: &str, family: Family) -> Option<IpAddr> {
     }
 }
 
+const HOST_WIDTH: usize = 24;
+const NETWORK_WIDTH: usize = 36;
+
+/// Column widths. An IPv6 address needs up to 39 characters, an IPv4 address 15.
+struct Layout {
+    ip: usize,
+    rtt: usize,
+}
+
+/// Shortens text that would break the column alignment.
+fn fit(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        text.to_string()
+    } else {
+        let mut short: String = text.chars().take(width - 2).collect();
+        short.push_str("..");
+        short
+    }
+}
+
 /// Dim green text, but plain when piped to a file or when NO_COLOR is set.
 fn dim_green(text: &str) -> String {
     if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
@@ -135,6 +155,10 @@ fn main() -> ExitCode {
     // Probing runs in its own thread, so printing never distorts the timings.
     let worker = thread::spawn(move || trace::run(dest, max_hops, attempts, timeout, &tx));
 
+    let layout = Layout {
+        ip: if dest.is_ipv6() { 39 } else { 15 },
+        rtt: 7 * usize::from(options.attempts) + 1,
+    };
     let mut lookups = Lookups::new(options.dns);
     let mut status = Status::default();
     let mut hops: Vec<Hop> = Vec::new();
@@ -161,8 +185,14 @@ fn main() -> ExitCode {
         if !header && !hops.is_empty() {
             println!("lightrace to {} ({dest})\n", options.target);
             println!(
-                "{:>3}  {:<15}  {:<24}  {:<22}  Network",
-                "TTL", "IP", "Host", "RTT, ms"
+                "{:>3}  {:<ip$}  {:<host$}  {:<rtt$}  Network",
+                "TTL",
+                "IP",
+                "Host",
+                "RTT, ms",
+                ip = layout.ip,
+                host = HOST_WIDTH,
+                rtt = layout.rtt
             );
             header = true;
         }
@@ -177,7 +207,7 @@ fn main() -> ExitCode {
                 break;
             }
             status.clear();
-            print_hop(&hops, printed, &lookups, options.explain);
+            print_hop(&hops, printed, &lookups, options.explain, &layout);
             printed += 1;
             waiting_since = Instant::now();
         }
@@ -226,20 +256,21 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn print_hop(hops: &[Hop], index: usize, lookups: &Lookups, explain_it: bool) {
+fn print_hop(hops: &[Hop], index: usize, lookups: &Lookups, explain_it: bool, layout: &Layout) {
     let hop = &hops[index];
     let addresses = hop.addresses();
     let first = addresses.first().copied();
     let ip = first.map_or("*".to_string(), |a| a.to_string());
-    let host = first.and_then(|a| lookups.name(a)).unwrap_or("-");
-    let network = first.and_then(|a| lookups.network(a)).unwrap_or("-");
+    let host = fit(first.and_then(|a| lookups.name(a)).unwrap_or("-"), HOST_WIDTH);
+    let network = fit(first.and_then(|a| lookups.network(a)).unwrap_or("-"), NETWORK_WIDTH);
     let rtts: Vec<String> = hop
         .probes
         .iter()
         .map(|p| p.map_or("*".into(), |a| format!("{:.1}", a.rtt.as_secs_f64() * 1000.0)))
         .collect();
+    let (ip_w, host_w, rtt_w) = (layout.ip, HOST_WIDTH, layout.rtt);
     println!(
-        "{:>3}  {ip:<15}  {host:<24}  {:<22}  {network}",
+        "{:>3}  {ip:<ip_w$}  {host:<host_w$}  {:<rtt_w$}  {network}",
         hop.ttl,
         rtts.join("  ")
     );
