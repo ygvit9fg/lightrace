@@ -88,7 +88,7 @@ fn resolve(target: &str) -> Option<Ipv4Addr> {
 /// Dim green text, but plain when piped to a file or when NO_COLOR is set.
 fn dim_green(text: &str) -> String {
     if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
-        format!("\x1b[2;32m{text}\x1b[0m")
+        format!("\x1b[32m{text}\x1b[0m")
     } else {
         text.to_string()
     }
