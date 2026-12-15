@@ -1,3 +1,4 @@
+mod asn;
 mod explain;
 // On Windows the system builds and parses packets, so most of this module is unused.
 #[cfg_attr(windows, allow(dead_code))]
@@ -21,7 +22,7 @@ Options:
   -m, --max-hops <N>    maximum TTL, 1-64 (default 30)
   -a, --attempts <N>    probes per hop, 1-10 (default 3)
   -t, --timeout <MS>    wait after the last probe (default 1000)
-  -n, --no-dns          skip reverse DNS lookups
+  -n, --no-dns          no name and network owner lookups
   -h, --help            show this help";
 
 struct Options {
@@ -128,14 +129,18 @@ fn main() -> ExitCode {
         }
     };
 
-    let names = if options.dns {
-        reverse_dns(hops.iter().flat_map(|h| h.addresses()).collect())
+    let (names, networks) = if options.dns {
+        let ips: Vec<Ipv4Addr> = hops.iter().flat_map(|h| h.addresses()).collect();
+        (reverse_dns(ips.clone()), asn::lookup(&ips))
     } else {
-        HashMap::new()
+        (HashMap::new(), HashMap::new())
     };
 
     println!("lightrace to {} ({dest})\n", options.target);
-    println!("{:>3}  {:<15}  {:<24}  RTT, ms", "TTL", "IP", "Host");
+    println!(
+        "{:>3}  {:<15}  {:<24}  {:<22}  Network",
+        "TTL", "IP", "Host", "RTT, ms"
+    );
     for (i, hop) in hops.iter().enumerate() {
         let addresses = hop.addresses();
         let ip = addresses.first().map_or("*".to_string(), |a| a.to_string());
@@ -148,7 +153,15 @@ fn main() -> ExitCode {
             .iter()
             .map(|p| p.map_or("*".into(), |a| format!("{:.1}", a.rtt.as_secs_f64() * 1000.0)))
             .collect();
-        println!("{:>3}  {ip:<15}  {host:<24}  {}", hop.ttl, rtts.join("  "));
+        let network = addresses
+            .first()
+            .and_then(|a| networks.get(a))
+            .map_or("-", String::as_str);
+        println!(
+            "{:>3}  {ip:<15}  {host:<24}  {:<22}  {network}",
+            hop.ttl,
+            rtts.join("  ")
+        );
         for extra in addresses.iter().skip(1) {
             println!("     {extra}");
         }
