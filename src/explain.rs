@@ -13,7 +13,7 @@ Sending TTL = 1, 2, 3... reveals the routers one by one.";
 fn address_note(ip: Ipv4Addr) -> Option<&'static str> {
     let [a, b, ..] = ip.octets();
     if ip.is_private() {
-        Some("Private address: a device inside your home, office or provider network.")
+        Some("Private address: not routed on the internet, so this router sits inside one network.")
     } else if a == 100 && (64..128).contains(&b) {
         Some("Carrier-grade NAT range: your provider shares public addresses between customers.")
     } else {
@@ -50,7 +50,11 @@ pub fn hop(hops: &[Hop], index: usize) -> String {
         Kind::EchoReply => "Destination reached: it answered the ping itself.".to_string(),
         Kind::Unreachable => "Destination Unreachable: the path is blocked here.".to_string(),
     }];
-    notes.extend(address_note(first.from).map(String::from));
+    if current.ttl == 1 && first.from.is_private() {
+        notes.push("Private address: most likely your own router, the gateway of your network.".into());
+    } else {
+        notes.extend(address_note(first.from).map(String::from));
+    }
 
     if current.addresses().len() > 1 {
         notes.push("Several addresses answered: traffic is likely load-balanced.".into());
