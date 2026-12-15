@@ -6,7 +6,7 @@ mod icmp;
 mod trace;
 
 use std::collections::HashMap;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, IsTerminal};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -100,6 +100,15 @@ fn reverse_dns(ips: Vec<Ipv4Addr>) -> HashMap<Ipv4Addr, String> {
     names
 }
 
+/// Dim green text, but plain when piped to a file or when NO_COLOR is set.
+fn dim_green(text: &str) -> String {
+    if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+        format!("\x1b[2;32m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+
 fn main() -> ExitCode {
     let options = match parse_args() {
         Ok(Some(o)) => o,
@@ -166,11 +175,11 @@ fn main() -> ExitCode {
             println!("     {extra}");
         }
         if options.explain {
-            println!("     > {}", explain::hop(&hops, i));
+            println!("{}", dim_green(&format!("     > {}", explain::hop(&hops, i))));
         }
     }
     if options.explain {
-        println!("\n{}", explain::INTRO);
+        println!("\n{}", dim_green(explain::INTRO));
     }
     println!("\nDone in {:.2} s", started.elapsed().as_secs_f64());
     ExitCode::SUCCESS
