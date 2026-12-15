@@ -35,9 +35,10 @@ cargo build --release
 | `-m`, `--max-hops N` | maximum TTL | 30 |
 | `-a`, `--attempts N` | probes per hop | 3 |
 | `-t`, `--timeout MS` | wait after the last probe | 1000 |
-| `-n`, ` | skip reverse DNS | off |
-| `-6` | show ipv6 | off |
-| `-4` | show ipv4 | on |
+| `-n`, `--no-dns` | skip reverse DNS | off |
+| `-h`, `--help` | help message | off |
+| `-6`, `--ipv6` | use only ipv6 | off |
+| `-4`, `--ipv4` | use only ipv4 | on |
 
 ## How it works
 
