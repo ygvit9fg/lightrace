@@ -36,6 +36,8 @@ cargo build --release
 | `-a`, `--attempts N` | probes per hop | 3 |
 | `-t`, `--timeout MS` | wait after the last probe | 1000 |
 | `-n`, `--no-dns` | skip reverse DNS | off |
+| `-6`, `--no-dns` | show ipv6 | off |
+| `-4`, `--no-dns` | show ipv4 | on |
 
 ## How it works
 
@@ -45,13 +47,6 @@ cargo build --release
 4. The destination answers with Echo Reply.
 
 Note: virtual machines behind NAT often distort traceroute results. Use the host system or bridged networking.
-
-## Roadmap
-
-- [ ] IPv6
-- [ ] UDP and TCP probes
-- [ ] JSON output
-- [x] Windows support
 
 ## License
 
