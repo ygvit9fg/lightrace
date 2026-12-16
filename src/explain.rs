@@ -54,7 +54,8 @@ pub fn hop(hops: &[Hop], index: usize) -> String {
     let current = &hops[index];
     let later = &hops[index + 1..];
 
-    let Some(first) = current.answers().next() else {
+    let primary = current.addresses().first().copied();
+    let Some(first) = primary.and_then(|ip| current.answers().find(|a| a.from == ip)) else {
         return if later.iter().any(|h| h.answers().next().is_some()) {
             "No answer, but later hops replied, so traffic passes through. This router \
              just does not send (or limits) ICMP replies."
@@ -81,7 +82,15 @@ pub fn hop(hops: &[Hop], index: usize) -> String {
         notes.extend(address_note(first.from).map(String::from));
     }
 
-    if current.addresses().len() > 1 {
+    let reached_here = current.answers().any(|a| a.kind.is_destination());
+    let expired_here = current.answers().any(|a| a.kind == Kind::TimeExceeded);
+    if reached_here && expired_here {
+        notes.push(
+            "Some probes reached the destination here while others expired at a router: \
+             different connections took routes of different length (load balancing)."
+                .into(),
+        );
+    } else if current.addresses().len() > 1 {
         notes.push("Several addresses answered: traffic is likely load-balanced.".into());
     }
 
@@ -119,7 +128,12 @@ pub fn summary(hops: &[Hop], label: &dyn Fn(IpAddr) -> Option<String>, tcp: bool
 
     // 1. Did we arrive?
     if last.answers().any(|a| a.kind.is_destination()) {
-        let ms = last.best_rtt_ms().unwrap_or(0.0);
+        let ms = last
+            .answers()
+            .filter(|a| a.kind.is_destination())
+            .map(|a| a.rtt.as_secs_f64() * 1000.0)
+            .reduce(f64::min)
+            .unwrap_or(0.0);
         lines.push(format!(
             "The destination was reached at hop {} (about {ms:.0} ms away).",
             last.ttl

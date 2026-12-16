@@ -66,13 +66,18 @@ impl Hop {
     }
 
     /// Unique addresses that answered (load balancing can give several).
+    /// The destination comes first, then the address that answered most often.
     pub fn addresses(&self) -> Vec<IpAddr> {
-        let mut list: Vec<IpAddr> = Vec::new();
+        // (address, number of answers, did the destination itself answer?)
+        let mut list: Vec<(IpAddr, usize, bool)> = Vec::new();
         for a in self.answers() {
-            if !list.contains(&a.from) {
-                list.push(a.from);
+            match list.iter_mut().find(|e| e.0 == a.from) {
+                Some(entry) => entry.1 += 1,
+                None => list.push((a.from, 1, a.kind.is_destination())),
             }
         }
-        list
+        // The sort is stable, so ties keep the order in which answers arrived.
+        list.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+        list.into_iter().map(|e| e.0).collect()
     }
 }
