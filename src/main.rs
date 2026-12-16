@@ -174,6 +174,7 @@ fn main() -> ExitCode {
         ip: if dest.is_ipv6() { 39 } else { 15 },
         rtt: 7 * usize::from(options.attempts) + 1,
     };
+    let mut seen = explain::Seen::default();
     let mut lookups = Lookups::new(options.dns);
     let mut status = Status::default();
     let mut hops: Vec<Hop> = Vec::new();
@@ -223,7 +224,13 @@ fn main() -> ExitCode {
                 break;
             }
             status.clear();
-            print_hop(&hops, printed, &lookups, options.explain, &layout);
+            print_hop(
+                &hops,
+                printed,
+                &lookups,
+                if options.explain { Some(&mut seen) } else { None },
+                &layout,
+            );
             printed += 1;
             waiting_since = Instant::now();
         }
@@ -267,12 +274,33 @@ fn main() -> ExitCode {
                 println!("{}", dim_green(&format!("  - {line}")));
             }
         }
+        let run = explain::Run {
+            tcp: options.tcp,
+            port: options.port,
+            attempts: options.attempts,
+            timeout_ms: options.timeout.as_millis() as u64,
+            elapsed_secs: started.elapsed().as_secs_f64(),
+            lookups: options.dns,
+        };
+        let steps = explain::walkthrough(&hops, &run);
+        if !steps.is_empty() {
+            println!("{}", dim_green("\nHow lightrace got this result:"));
+            for line in steps {
+                println!("{}", dim_green(&format!("  - {line}")));
+            }
+        }
     }
     println!("\nDone in {:.2} s", started.elapsed().as_secs_f64());
     ExitCode::SUCCESS
 }
 
-fn print_hop(hops: &[Hop], index: usize, lookups: &Lookups, explain_it: bool, layout: &Layout) {
+fn print_hop(
+    hops: &[Hop],
+    index: usize,
+    lookups: &Lookups,
+    seen: Option<&mut explain::Seen>,
+    layout: &Layout,
+) {
     let hop = &hops[index];
     let addresses = hop.addresses();
     let first = addresses.first().copied();
@@ -293,7 +321,9 @@ fn print_hop(hops: &[Hop], index: usize, lookups: &Lookups, explain_it: bool, la
     for extra in addresses.iter().skip(1) {
         println!("     {extra}");
     }
-    if explain_it {
-        println!("{}", dim_green(&format!("     > {}", explain::hop(hops, index))));
+    if let Some(seen) = seen {
+        for note in explain::hop(hops, index, seen) {
+            println!("{}", dim_green(&format!("     > {note}")));
+        }
     }
 }
