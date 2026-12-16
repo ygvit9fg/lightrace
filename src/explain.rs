@@ -6,6 +6,11 @@ use std::net::IpAddr;
 
 const JUMP_MS: f64 = 40.0;
 
+pub const INTRO_TCP: &str = "How it works (TCP mode): like the classic traceroute, but every probe \
+is a TCP connection attempt (SYN) with a growing TTL. Routers still answer with Time Exceeded. \
+The destination answers with SYN-ACK (port open) or RST (port closed); both prove it was \
+reached. Firewalls usually let web ports through, so this often works when ping is blocked.";
+
 pub const INTRO: &str = "How it works: every IP packet has a TTL counter. Each router lowers \
 it by 1, and the router that hits 0 drops the packet and reports back (ICMP Time Exceeded). \
 Sending TTL = 1, 2, 3... reveals the routers one by one.";
@@ -63,6 +68,12 @@ pub fn hop(hops: &[Hop], index: usize) -> String {
         Kind::TimeExceeded => "A router: TTL ran out here and it reported back.".to_string(),
         Kind::EchoReply => "Destination reached: it answered the ping itself.".to_string(),
         Kind::Unreachable => "Destination Unreachable: the path is blocked here.".to_string(),
+        Kind::TcpOpen => {
+            "Destination reached: the TCP handshake succeeded, so the port is open.".to_string()
+        }
+        Kind::TcpClosed => "Destination reached: it refused the connection (port closed), \
+                            which still proves the path works."
+            .to_string(),
     }];
     if current.ttl == 1 && crate::lookup::is_local(first.from) {
         notes.push("Private address: most likely your own router, the gateway of your network.".into());
@@ -102,17 +113,28 @@ fn range(first: u8, last: u8) -> String {
 }
 
 /// An analysis of the whole trace. `label` names the network an address belongs to.
-pub fn summary(hops: &[Hop], label: &dyn Fn(IpAddr) -> Option<String>) -> Vec<String> {
+pub fn summary(hops: &[Hop], label: &dyn Fn(IpAddr) -> Option<String>, tcp: bool) -> Vec<String> {
     let mut lines = Vec::new();
     let Some(last) = hops.last() else { return lines };
 
     // 1. Did we arrive?
-    if last.answers().any(|a| a.kind == Kind::EchoReply) {
+    if last.answers().any(|a| a.kind.is_destination()) {
         let ms = last.best_rtt_ms().unwrap_or(0.0);
         lines.push(format!(
             "The destination was reached at hop {} (about {ms:.0} ms away).",
             last.ttl
         ));
+        if last.answers().any(|a| a.kind == Kind::TcpOpen) {
+            lines.push(
+                "The TCP port is open: a real connection could be made, not just a ping.".into(),
+            );
+        } else if last.answers().any(|a| a.kind == Kind::TcpClosed) {
+            lines.push(
+                "The machine answered, but refused the connection: nothing listens on this \
+                 port. Try another one with -p."
+                    .into(),
+            );
+        }
     } else if let Some(a) = last.answers().find(|a| a.kind == Kind::Unreachable) {
         lines.push(format!(
             "{} reported that the destination cannot be reached (hop {}). \
@@ -152,6 +174,14 @@ pub fn summary(hops: &[Hop], label: &dyn Fn(IpAddr) -> Option<String>) -> Vec<St
     }
 
     // 3. Silent hops, grouped. The cause depends on what comes after them.
+    let ending = if tcp {
+        "A firewall may drop TCP packets to this port, or the host is down. \
+         Try another port with -p."
+    } else {
+        "Either the destination ignores ping, or a firewall drops the probes near the end \
+         of the path. ICMP alone cannot tell which: a site can work perfectly while ignoring \
+         ping. Try TCP mode with -T."
+    };
     let silent = |h: &Hop| h.answers().next().is_none();
     let mut i = 0;
     while i < hops.len() {
@@ -172,9 +202,7 @@ pub fn summary(hops: &[Hop], label: &dyn Fn(IpAddr) -> Option<String>) -> Vec<St
             )
         } else {
             format!(
-                "{name} did not answer and neither did the destination. Either the destination \
-                 ignores ping, or a firewall drops the probes near the end of the path. ICMP \
-                 alone cannot tell which: a site can work perfectly while ignoring ping."
+                "{name} did not answer and neither did the destination. {ending}"
             )
         });
     }
@@ -263,7 +291,7 @@ mod tests {
             hop(2, &[None]),
             hop(3, &[Some((3, 9, Kind::EchoReply))]),
         ];
-        let text = summary(&hops, &no_labels).join("\n");
+        let text = summary(&hops, &no_labels, false).join("\n");
         assert!(text.contains("reached at hop 3"));
         assert!(text.contains("Hop 2 did not answer, but later hops did"));
     }
@@ -275,7 +303,7 @@ mod tests {
             hop(2, &[None]),
             hop(3, &[None]),
         ];
-        let text = summary(&hops, &no_labels).join("\n");
+        let text = summary(&hops, &no_labels, false).join("\n");
         assert!(text.contains("did not answer within 3 hops"));
         assert!(text.contains("Hops 2-3 did not answer and neither did the destination"));
     }

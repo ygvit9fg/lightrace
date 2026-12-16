@@ -14,6 +14,27 @@ mod sys;
 
 pub use sys::run;
 
+#[cfg(unix)]
+#[path = "tcp.rs"]
+mod tcp;
+#[cfg(unix)]
+pub use tcp::run_tcp;
+
+#[cfg(windows)]
+pub fn run_tcp(
+    _dest: IpAddr,
+    _port: u16,
+    _max_hops: u8,
+    _attempts: u8,
+    _timeout: Duration,
+    _updates: &std::sync::mpsc::Sender<Vec<Hop>>,
+) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "TCP mode is not supported on Windows yet",
+    ))
+}
+
 /// Small pause between probes so routers do not rate-limit us.
 const SEND_GAP: Duration = Duration::from_millis(5);
 

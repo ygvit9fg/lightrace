@@ -10,23 +10,23 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const TICK: Duration = Duration::from_millis(50);
+pub(super) const TICK: Duration = Duration::from_millis(50);
 
 #[derive(Default, Clone)]
-struct Probe {
-    sent: Option<Instant>,
-    answer: Option<Answer>,
+pub(super) struct Probe {
+    pub(super) sent: Option<Instant>,
+    pub(super) answer: Option<Answer>,
 }
 
 /// Index of the first probe that reached the end of the path.
-fn final_probe(probes: &[Probe]) -> Option<usize> {
+pub(super) fn final_probe(probes: &[Probe]) -> Option<usize> {
     probes
         .iter()
         .position(|p| matches!(p.answer, Some(a) if a.kind != Kind::TimeExceeded))
 }
 
 /// True when the destination answered and nothing before it is still missing.
-fn complete(probes: &[Probe], attempts: usize) -> bool {
+pub(super) fn complete(probes: &[Probe], attempts: usize) -> bool {
     final_probe(probes).is_some_and(|i| {
         let end = (i / attempts + 1) * attempts;
         probes[..end].iter().all(|p| p.answer.is_some())
@@ -34,7 +34,7 @@ fn complete(probes: &[Probe], attempts: usize) -> bool {
 }
 
 /// The current state of the trace, one entry per hop.
-fn snapshot(probes: &[Probe], attempts: usize, timeout: Duration, finished: bool) -> Vec<Hop> {
+pub(super) fn snapshot(probes: &[Probe], attempts: usize, timeout: Duration, finished: bool) -> Vec<Hop> {
     let max = probes.len() / attempts;
     let last_ttl = final_probe(probes).map_or(max, |i| i / attempts + 1);
     probes

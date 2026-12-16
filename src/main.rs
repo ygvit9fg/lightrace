@@ -27,6 +27,8 @@ Options:
   -m, --max-hops <N>    maximum TTL, 1-64 (default 30)
   -a, --attempts <N>    probes per hop, 1-10 (default 3)
   -t, --timeout <MS>    wait after the last probe (default 1000)
+  -T, --tcp             probe with TCP connection attempts (Linux and macOS)
+  -p, --port <N>        TCP port (default 443)
   -4, --ipv4            use IPv4 only
   -6, --ipv6            use IPv6 only (Linux and macOS)
   -n, --no-dns          no name and network owner lookups
@@ -40,6 +42,8 @@ enum Family {
 }
 
 struct Options {
+    tcp: bool,
+    port: u16,
     family: Family,
     target: String,
     max_hops: u8,
@@ -59,6 +63,8 @@ fn number(value: Option<String>, flag: &str, min: u64, max: u64) -> Result<u64, 
 /// `Ok(None)` means the user asked for help.
 fn parse_args() -> Result<Option<Options>, String> {
     let mut o = Options {
+        tcp: false,
+        port: 443,
         family: Family::Auto,
         target: String::new(),
         max_hops: 30,
@@ -73,6 +79,8 @@ fn parse_args() -> Result<Option<Options>, String> {
             "-h" | "--help" => return Ok(None),
             "-e" | "--explain" => o.explain = true,
             "-n" | "--no-dns" => o.dns = false,
+            "-T" | "--tcp" => o.tcp = true,
+            "-p" | "--port" => o.port = number(args.next(), &arg, 1, 65535)? as u16,
             "-4" | "--ipv4" => o.family = Family::V4,
             "-6" | "--ipv6" => o.family = Family::V6,
             "-m" | "--max-hops" => o.max_hops = number(args.next(), &arg, 1, 64)? as u8,
@@ -153,7 +161,14 @@ fn main() -> ExitCode {
     let (tx, rx) = mpsc::channel();
     let (max_hops, attempts, timeout) = (options.max_hops, options.attempts, options.timeout);
     // Probing runs in its own thread, so printing never distorts the timings.
-    let worker = thread::spawn(move || trace::run(dest, max_hops, attempts, timeout, &tx));
+    let (tcp, port) = (options.tcp, options.port);
+    let worker = thread::spawn(move || {
+        if tcp {
+            trace::run_tcp(dest, port, max_hops, attempts, timeout, &tx)
+        } else {
+            trace::run(dest, max_hops, attempts, timeout, &tx)
+        }
+    });
 
     let layout = Layout {
         ip: if dest.is_ipv6() { 39 } else { 15 },
@@ -183,7 +198,8 @@ fn main() -> ExitCode {
         lookups.receive();
 
         if !header && !hops.is_empty() {
-            println!("lightrace to {} ({dest})\n", options.target);
+            let mode = if options.tcp { format!(" via TCP port {}", options.port) } else { String::new() };
+            println!("lightrace to {} ({dest}){mode}\n", options.target);
             println!(
                 "{:>3}  {:<ip$}  {:<host$}  {:<rtt$}  Network",
                 "TTL",
@@ -235,7 +251,7 @@ fn main() -> ExitCode {
         }
     }
     if options.explain {
-        println!("\n{}", dim_green(explain::INTRO));
+        println!("\n{}", dim_green(if options.tcp { explain::INTRO_TCP } else { explain::INTRO }));
         let label = |ip: IpAddr| -> Option<String> {
             if lookup::is_local(ip) {
                 Some("private network".into())
@@ -244,7 +260,7 @@ fn main() -> ExitCode {
                 Some(name.split(" - ").next().unwrap_or(name).to_string())
             }
         };
-        let lines = explain::summary(&hops, &label);
+        let lines = explain::summary(&hops, &label, options.tcp);
         if !lines.is_empty() {
             println!("{}", dim_green("\nWhat happened in this trace:"));
             for line in lines {

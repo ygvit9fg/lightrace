@@ -18,6 +18,17 @@ pub enum Kind {
     EchoReply,
     /// Someone says the destination cannot be reached.
     Unreachable,
+    /// TCP mode: the handshake succeeded, so the port is open.
+    TcpOpen,
+    /// TCP mode: the destination refused the connection (port closed).
+    TcpClosed,
+}
+
+impl Kind {
+    /// True for every answer that comes from the destination itself.
+    pub fn is_destination(self) -> bool {
+        matches!(self, Kind::EchoReply | Kind::TcpOpen | Kind::TcpClosed)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -95,6 +106,44 @@ pub fn parse_reply(packet: &[u8]) -> Option<Reply> {
     })
 }
 
+/// The ports of our TCP segment, quoted inside an ICMP error message.
+pub struct Quoted {
+    pub kind: Kind,
+    pub src_port: u16,
+    pub dst_port: u16,
+}
+
+/// TCP mode: reads an ICMP error and returns the quoted source and destination ports.
+pub fn parse_quoted_tcp(packet: &[u8], v6: bool) -> Option<Quoted> {
+    let icmp = if v6 { packet } else { packet.get(ip_header_len(packet)?..)? };
+    if icmp.len() < 8 {
+        return None;
+    }
+    let kind = match (v6, icmp[0]) {
+        (false, TIME_EXCEEDED) | (true, V6_TIME_EXCEEDED) => Kind::TimeExceeded,
+        (false, DEST_UNREACHABLE) | (true, V6_DEST_UNREACHABLE) => Kind::Unreachable,
+        _ => return None,
+    };
+    let inner = icmp.get(8..)?;
+    let tcp = if v6 {
+        if *inner.get(6)? != 6 {
+            return None; // the quoted packet was not TCP
+        }
+        inner.get(40..48)?
+    } else {
+        if *inner.get(9)? != 6 {
+            return None;
+        }
+        let start = ip_header_len(inner)?;
+        inner.get(start..start + 8)?
+    };
+    Some(Quoted {
+        kind,
+        src_port: u16::from_be_bytes([tcp[0], tcp[1]]),
+        dst_port: u16::from_be_bytes([tcp[2], tcp[3]]),
+    })
+}
+
 /// Parses an ICMPv6 message. Unlike IPv4, raw IPv6 sockets deliver it without the IP header.
 pub fn parse_reply_v6(packet: &[u8]) -> Option<Reply> {
     if packet.len() < 8 {
@@ -163,6 +212,17 @@ mod tests {
         let expected = Reply { kind: Kind::TimeExceeded, ident: 42, seq: 5 };
         assert_eq!(parse_reply_v6(&icmp), Some(expected));
         assert_eq!(parse_reply_v6(&echo_request(1, 1, true)), None);
+    }
+
+    #[test]
+    fn finds_tcp_ports_in_time_exceeded() {
+        let mut quoted = ip_packet(&[]);
+        quoted[9] = 6; // protocol: TCP
+        quoted.extend_from_slice(&[0x9C, 0x40, 0x01, 0xBB, 0, 0, 0, 0]); // 40000 -> 443
+        let mut icmp = vec![TIME_EXCEEDED, 0, 0, 0, 0, 0, 0, 0];
+        icmp.extend(quoted);
+        let found = parse_quoted_tcp(&ip_packet(&icmp), false).unwrap();
+        assert_eq!((found.kind, found.src_port, found.dst_port), (Kind::TimeExceeded, 40000, 443));
     }
 
     #[test]
