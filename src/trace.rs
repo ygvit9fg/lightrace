@@ -31,7 +31,7 @@ pub fn run_tcp(
 ) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "TCP mode is not supported on Windows yet",
+        "TCP mode needs raw sockets and is not available on Windows yet; use the default ICMP mode or run lightrace in WSL",
     ))
 }
 

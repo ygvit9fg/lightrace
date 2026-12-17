@@ -10,6 +10,7 @@ mod trace;
 use std::io::{ErrorKind, IsTerminal};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,7 +31,7 @@ Options:
   -T, --tcp             probe with TCP connection attempts (Linux and macOS)
   -p, --port <N>        TCP port (default 443)
   -4, --ipv4            use IPv4 only
-  -6, --ipv6            use IPv6 only (Linux and macOS)
+  -6, --ipv6            use IPv6 only
   -n, --no-dns          no name and network owner lookups
   -h, --help            show this help";
 
@@ -132,15 +133,51 @@ fn fit(text: &str, width: usize) -> String {
 }
 
 /// Dim green text, but plain when piped to a file or when NO_COLOR is set.
+/// Whether the terminal understands colour codes (always true outside Windows).
+static COLOR: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+fn enable_ansi() -> bool {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn GetConsoleMode(handle: *mut c_void, mode: *mut u32) -> i32;
+        fn SetConsoleMode(handle: *mut c_void, mode: u32) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+
+    // SAFETY: plain console calls; every result is checked.
+    unsafe {
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut mode = 0u32;
+        if handle.is_null() || handle as isize == -1 || GetConsoleMode(handle, &mut mode) == 0 {
+            return false;
+        }
+        SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_ansi() -> bool {
+    true
+}
+
 fn dim_green(text: &str) -> String {
-    if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
-        format!("\x1b[32m{text}\x1b[0m")
+    if COLOR.load(Ordering::Relaxed)
+        && std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+    {
+        format!("\x1b[2;32m{text}\x1b[0m")
     } else {
         text.to_string()
     }
 }
 
 fn main() -> ExitCode {
+    COLOR.store(enable_ansi(), Ordering::Relaxed);
     let options = match parse_args() {
         Ok(Some(o)) => o,
         Ok(None) => {
@@ -248,7 +285,12 @@ fn main() -> ExitCode {
         Ok(Err(e)) => {
             eprintln!("error: {e}");
             if e.kind() == ErrorKind::PermissionDenied {
-                eprintln!("hint: raw sockets need root, run with sudo");
+                let hint = if cfg!(windows) {
+                    "run the terminal as administrator"
+                } else {
+                    "raw sockets need root, run with sudo"
+                };
+                eprintln!("hint: {hint}");
             }
             return ExitCode::FAILURE;
         }
